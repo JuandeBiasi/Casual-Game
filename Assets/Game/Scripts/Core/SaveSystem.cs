@@ -9,6 +9,9 @@ public sealed class SaveSystem : MonoBehaviour
     [Header("Mana")]
     [SerializeField] private ManaSystem manaSystem;
 
+    [Header("Roleta de produção")]
+    [SerializeField] private ProductionRoulette productionRoulette;
+
     [Header("Habitat de grama")]
     [SerializeField] private SlimeHabitat grassHabitat;
     [SerializeField] private SlimeManaProducer slimeManaProducer;
@@ -80,7 +83,11 @@ public sealed class SaveSystem : MonoBehaviour
                 waterHabitat.Slimes
             ),
 
-            lastSaveUnixTime = GetCurrentUnixTime()
+            lastSaveUnixTime = GetCurrentUnixTime(),
+            rouletteNextSpinUnixTime = productionRoulette.NextSpinUnixTime,
+            rouletteBonusType = (int)productionRoulette.RolledBonus,
+            rouletteBonusStartUnixTime = productionRoulette.BonusStartUnixTime,
+            rouletteBonusEndUnixTime = productionRoulette.BonusEndUnixTime
         };
 
         try
@@ -120,6 +127,8 @@ public sealed class SaveSystem : MonoBehaviour
 
             // Primeiro restaura a mana salva.
             manaSystem.SetMana(saveData.mana);
+            productionRoulette.LoadState(saveData.rouletteNextSpinUnixTime, saveData.rouletteBonusType,
+                saveData.rouletteBonusStartUnixTime, saveData.rouletteBonusEndUnixTime);
 
             // Depois restaura slimes, nível e multiplicador de cada habitat.
             grassHabitat.LoadProgress(
@@ -177,12 +186,13 @@ public sealed class SaveSystem : MonoBehaviour
         );
 
         long manaPerSecond =
-            slimeManaProducer.TotalManaPerSecond +
-            fireManaProducer.TotalManaPerSecond +
-            waterManaProducer.TotalManaPerSecond;
+            slimeManaProducer.BaseManaPerSecond +
+            fireManaProducer.BaseManaPerSecond +
+            waterManaProducer.BaseManaPerSecond;
 
         long offlineMana =
-            consideredSeconds * manaPerSecond;
+            consideredSeconds * manaPerSecond + productionRoulette.OfflineBonusMana(
+                savedUnixTime, savedUnixTime + consideredSeconds);
 
         if (offlineMana <= 0)
         {
@@ -251,7 +261,8 @@ public sealed class SaveSystem : MonoBehaviour
             fireHabitat == null ||
             fireManaProducer == null ||
             waterHabitat == null ||
-            waterManaProducer == null)
+            waterManaProducer == null ||
+            productionRoulette == null)
         {
             Debug.LogError(
                 "As referências do SaveSystem não foram configuradas.",

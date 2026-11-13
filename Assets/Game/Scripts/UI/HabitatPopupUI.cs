@@ -31,12 +31,20 @@ public sealed class HabitatPopupUI : MonoBehaviour
     [SerializeField, Min(0f)] private float habitatGap = 18f;
     [SerializeField, Min(0f)] private float topHudPadding = 136f;
 
+    [Header("Entrada suave e seleção")]
+    [SerializeField] private CanvasGroup windowGroup;
+    [SerializeField] private HabitatCameraFocus cameraFocus;
+    [SerializeField, Min(0.05f)] private float entranceDuration = 0.22f;
+    [SerializeField, Range(0.8f, 1f)] private float entranceScale = 0.94f;
+    [SerializeField, Min(0f)] private float entranceDistance = 18f;
+
     private SlimeHabitat selectedHabitat;
     private Collider selectedCollider;
     private RectTransform windowParent;
     private int openedFrame;
     private bool initialized;
     private bool subscribed;
+    private float entranceElapsed;
 
     public bool IsOpen => initialized && panelRoot != null && panelRoot.activeInHierarchy;
     public SlimeHabitat SelectedHabitat => selectedHabitat;
@@ -62,10 +70,13 @@ public sealed class HabitatPopupUI : MonoBehaviour
             enabled = false;
             return;
         }
+        if (windowGroup == null) windowGroup = window.GetComponent<CanvasGroup>();
+        if (windowGroup == null) windowGroup = window.gameObject.AddComponent<CanvasGroup>();
         closeButton.onClick.AddListener(Close);
         habitatActionButton.onClick.AddListener(HandleHabitatAction);
         buySlimeButton.onClick.AddListener(HandleBuySlime);
         initialized = true;
+        ResetEntrance();
         panelRoot.SetActive(false);
     }
 
@@ -76,6 +87,7 @@ public sealed class HabitatPopupUI : MonoBehaviour
         selectedHabitat = habitat;
         selectedCollider = habitat.GetComponent<Collider>();
         openedFrame = Time.frameCount;
+        ResetEntrance();
         if (titleText != null) titleText.text = habitatName;
         if (accentImage != null) accentImage.color = accent;
         if (optionsPanelRoot != null) optionsPanelRoot.SetActive(false);
@@ -85,19 +97,27 @@ public sealed class HabitatPopupUI : MonoBehaviour
         Refresh();
         Canvas.ForceUpdateCanvases();
         PositionWindow();
+        if (IsOpen && cameraFocus != null) cameraFocus.Focus(selectedCollider);
     }
 
     public void Close()
     {
         Unsubscribe();
+        if (cameraFocus != null) cameraFocus.Release();
         selectedHabitat = null;
         selectedCollider = null;
+        ResetEntrance();
         if (panelRoot != null) panelRoot.SetActive(false);
     }
 
     private void Update()
     {
-        if (!initialized || !panelRoot.activeSelf) return;
+        if (!initialized) return;
+        if (!panelRoot.activeInHierarchy)
+        {
+            if (selectedHabitat != null) Close();
+            return;
+        }
         if (selectedHabitat == null || !selectedHabitat.isActiveAndEnabled ||
             (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame))
         {
@@ -113,7 +133,10 @@ public sealed class HabitatPopupUI : MonoBehaviour
     private void LateUpdate()
     {
         if (initialized && panelRoot.activeSelf && selectedHabitat != null)
+        {
+            entranceElapsed = Mathf.Min(entranceElapsed + Time.unscaledDeltaTime, Mathf.Max(0.05f, entranceDuration));
             PositionWindow();
+        }
     }
 
     private Camera UiCamera => targetCanvas.renderMode == RenderMode.ScreenSpaceOverlay
@@ -144,7 +167,6 @@ public sealed class HabitatPopupUI : MonoBehaviour
         float scale = Mathf.Min(1f, Mathf.Min(available.width / size.x, available.height / size.y));
         window.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, size.x);
         window.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, size.y);
-        window.localScale = new Vector3(scale, scale, 1f);
 
         Vector2 habitatMin = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
         Vector2 habitatMax = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
@@ -158,7 +180,31 @@ public sealed class HabitatPopupUI : MonoBehaviour
             habitatMax = Vector2.Max(habitatMax, point);
         }
         Rect habitatRect = Rect.MinMaxRect(habitatMin.x, habitatMin.y, habitatMax.x, habitatMax.y);
-        window.localPosition = CalculateWindowPosition(available, habitatRect, size * scale, habitatGap);
+        Vector2 finalPosition = CalculateWindowPosition(available, habitatRect, size * scale, habitatGap);
+        float progress = Mathf.Clamp01(entranceElapsed / Mathf.Max(0.05f, entranceDuration));
+        float ease = 1f - Mathf.Pow(1f - progress, 3f);
+        float animatedScale = scale * Mathf.Lerp(Mathf.Clamp(entranceScale, 0.8f, 1f), 1f, ease);
+        Vector2 offset = (habitatRect.center - finalPosition).normalized *
+            (Mathf.Max(0f, entranceDistance) * scale * (1f - ease));
+        Vector2 position = finalPosition + offset;
+        Vector2 half = size * (animatedScale * 0.5f);
+        // Keep the entire animation inside the same safe area as the final layout.
+        position.x = Mathf.Clamp(position.x, available.xMin + half.x, available.xMax - half.x);
+        position.y = Mathf.Clamp(position.y, available.yMin + half.y, available.yMax - half.y);
+        window.localScale = new Vector3(animatedScale, animatedScale, 1f);
+        window.localPosition = position;
+        windowGroup.alpha = ease;
+        windowGroup.interactable = progress >= 1f;
+        windowGroup.blocksRaycasts = true;
+    }
+
+    private void ResetEntrance()
+    {
+        entranceElapsed = 0f;
+        if (windowGroup == null) return;
+        windowGroup.alpha = 0f;
+        windowGroup.interactable = false;
+        windowGroup.blocksRaycasts = false;
     }
 
     private bool ToLocal(Vector2 screenPoint, out Vector2 localPoint) =>

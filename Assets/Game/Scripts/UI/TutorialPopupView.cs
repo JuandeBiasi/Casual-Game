@@ -10,6 +10,7 @@ public sealed class TutorialPopupView : MonoBehaviour
     [SerializeField] private Canvas targetCanvas;
     [SerializeField] private Camera worldCamera;
     [SerializeField] private GameObject optionsPanelRoot;
+    [SerializeField] private GameObject roulettePanelRoot;
     [SerializeField] private RectTransform card;
     [SerializeField] private RectTransform highlight;
     [SerializeField] private CanvasGroup highlightGroup;
@@ -81,7 +82,8 @@ public sealed class TutorialPopupView : MonoBehaviour
     private void LateUpdate()
     {
         if (!showing) return;
-        if (optionsPanelRoot != null && optionsPanelRoot.activeInHierarchy)
+        if ((optionsPanelRoot != null && optionsPanelRoot.activeInHierarchy) ||
+            (roulettePanelRoot != null && roulettePanelRoot.activeInHierarchy))
         {
             card.gameObject.SetActive(false);
             highlight.gameObject.SetActive(false);

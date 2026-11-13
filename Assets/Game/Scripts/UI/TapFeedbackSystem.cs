@@ -17,6 +17,7 @@ public sealed class TapFeedbackSystem : MonoBehaviour
     [Header("Som de menus")]
     [SerializeField] private AudioClip menuClip;
     [SerializeField] private Button optionsMenuButton;
+    [SerializeField] private Button rouletteMenuButton;
 
     [Header("Círculo do toque")]
     [SerializeField] private Canvas targetCanvas;
@@ -147,7 +148,7 @@ public sealed class TapFeedbackSystem : MonoBehaviour
             Button hitButton = hit.GetComponentInParent<Button>();
 
             if (hitButton != null && hitButton.isActiveAndEnabled && hitButton.IsInteractable() &&
-                hitButton == optionsMenuButton)
+                (hitButton == optionsMenuButton || hitButton == rouletteMenuButton))
             {
                 return menuClip;
             }

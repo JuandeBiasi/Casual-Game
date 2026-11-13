@@ -7,6 +7,7 @@ public sealed class SlimeManaProducer : MonoBehaviour
 {
     [Header("Referências")]
     [SerializeField] private ManaSystem manaSystem;
+    [SerializeField] private ProductionRoulette roulette;
 
     [Header("Produção por raridade")]
     [SerializeField, Min(1)] private long commonManaPerSecond = 2;
@@ -17,8 +18,8 @@ public sealed class SlimeManaProducer : MonoBehaviour
     private Coroutine productionCoroutine;
     private WaitForSeconds waitForProduction;
 
-    public long TotalManaPerSecond =>
-        CalculateTotalManaPerSecond();
+    public long BaseManaPerSecond => CalculateTotalManaPerSecond();
+    public long TotalManaPerSecond => BaseManaPerSecond * (roulette != null ? roulette.MultiplierFor(this) : 1);
 
     public event Action<long> ProductionChanged;
 
@@ -55,6 +56,7 @@ public sealed class SlimeManaProducer : MonoBehaviour
         grassHabitat.SlimePurchased += HandleSlimePurchased;
         grassHabitat.HabitatUpgraded += HandleHabitatUpgraded;
         grassHabitat.ProgressLoaded += HandleProgressLoaded;
+        if (roulette != null) roulette.StateChanged += NotifyProductionChanged;
 
         if (grassHabitat.HasSlime)
         {
@@ -72,6 +74,7 @@ public sealed class SlimeManaProducer : MonoBehaviour
         }
 
         StopProduction();
+        if (roulette != null) roulette.StateChanged -= NotifyProductionChanged;
     }
 
     private void HandleSlimePurchased(SlimeRarity purchasedRarity)

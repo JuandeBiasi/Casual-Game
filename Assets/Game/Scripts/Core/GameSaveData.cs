@@ -18,4 +18,9 @@ public sealed class GameSaveData
     public List<SlimeRarity> waterSlimes;
 
     public long lastSaveUnixTime;
+
+    public long rouletteNextSpinUnixTime;
+    public int rouletteBonusType;
+    public long rouletteBonusStartUnixTime;
+    public long rouletteBonusEndUnixTime;
 }
