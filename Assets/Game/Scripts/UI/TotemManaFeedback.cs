@@ -138,10 +138,15 @@ public sealed class TotemManaFeedback : MonoBehaviour
 
     private void ShowPopup(int gainedMana)
     {
-        if (gainedMana <= 0 || popups == null) return;
-
+        if (spawnPoint == null || worldCamera == null) return;
         Vector3 screenPosition = worldCamera.WorldToScreenPoint(spawnPoint.position);
         if (screenPosition.z <= 0f) return;
+        ShowManaAtScreenPoint(gainedMana, screenPosition);
+    }
+
+    internal void ShowManaAtScreenPoint(int gainedMana, Vector2 screenPosition)
+    {
+        if (!isActiveAndEnabled || gainedMana <= 0 || popups == null) return;
 
         Camera uiCamera = targetCanvas.renderMode == RenderMode.ScreenSpaceOverlay
             ? null
@@ -162,7 +167,7 @@ public sealed class TotemManaFeedback : MonoBehaviour
         popup.Elapsed = 0f;
         popup.Active = true;
 
-        // The amount comes from the successful tap, never from a second setting.
+        // The displayed amount comes from the mana already awarded.
         popup.Text.text = $"+{gainedMana:N0}";
         popup.Text.color = textColor;
         popup.Rect.anchoredPosition = popup.StartPosition;
