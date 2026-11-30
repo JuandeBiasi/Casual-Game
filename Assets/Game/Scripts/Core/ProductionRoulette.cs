@@ -4,6 +4,24 @@ using UnityEngine;
 public sealed class ProductionRoulette : MonoBehaviour
 {
     public enum Bonus { None, Water, Plant, Fire, All }
+    public const int SpinsPerCycle = 2;
+    public const int AdDurationSeconds = 30;
+
+    internal readonly struct TimedBonus
+    {
+        public readonly Bonus Kind;
+        public readonly long Start, End;
+
+        public TimedBonus(int kind, long start, long end)
+        {
+            bool valid = kind >= (int)Bonus.Water && kind <= (int)Bonus.All && start > 0L && end > start;
+            Kind = valid ? (Bonus)kind : Bonus.None;
+            Start = valid ? start : 0L;
+            End = valid ? end : 0L;
+        }
+
+        public long RemainingAt(long now) => now >= Start && now < End ? End - now : 0L;
+    }
 
     [Header("Referências")]
     [SerializeField] private SaveSystem saveSystem;
@@ -21,23 +39,27 @@ public sealed class ProductionRoulette : MonoBehaviour
     [SerializeField, Min(0)] private int fireWeight = 20;
     [SerializeField, Min(0)] private int allWeight = 10;
 
-    private long nextSpinUnixTime, bonusStartUnixTime, bonusEndUnixTime;
-    private Bonus rolledBonus;
+    private long nextSpinUnixTime;
+    private int spinsUsedInCycle;
+    private double adEndsAt = -1d;
+    private TimedBonus latestBonus, previousBonus;
     private bool initialized, claiming, publishedReady;
-    private Bonus publishedBonus;
+    private int publishedActiveSlots;
     private float nextPoll;
 
     public event Action StateChanged;
     public long NextSpinUnixTime => nextSpinUnixTime;
-    public long BonusStartUnixTime => bonusStartUnixTime;
-    public long BonusEndUnixTime => bonusEndUnixTime;
-    public Bonus RolledBonus => rolledBonus;
-    public Bonus ActiveBonus => ActiveAt(Now);
+    public int SpinsUsedInCycle => spinsUsedInCycle;
+    public int SpinsRemaining => SpinsRemainingAt(Now);
+    public bool IsWatchingAd => adEndsAt >= 0d;
+    public int AdSecondsRemaining => IsWatchingAd ? (int)Math.Ceiling(Math.Max(0d, adEndsAt - Time.unscaledTimeAsDouble)) : 0;
+    internal TimedBonus LatestBonus => latestBonus;
+    internal TimedBonus PreviousBonus => previousBonus;
+    public Bonus RolledBonus => latestBonus.Kind;
     public long SpinRemainingSeconds => Math.Max(0L, nextSpinUnixTime - Now);
-    public long BonusRemainingSeconds => ActiveBonus == Bonus.None ? 0L : Math.Max(0L, bonusEndUnixTime - Now);
     public int CooldownHours => Math.Max(1, cooldownHours);
     public int BonusDurationMinutes => Math.Max(1, bonusDurationMinutes);
-    public bool CanSpin => initialized && isActiveAndEnabled && !claiming && TotalWeight > 0 && Now >= nextSpinUnixTime;
+    public bool CanStartAd => !IsWatchingAd && CanRollAt(Now);
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     private int TotalWeight => ValidTotal(waterWeight, grassWeight, fireWeight, allWeight);
 
@@ -57,13 +79,15 @@ public sealed class ProductionRoulette : MonoBehaviour
 
     internal void RefreshAt(long now)
     {
-        Bonus current = ActiveAt(now);
-        bool ready = initialized && isActiveAndEnabled && now >= nextSpinUnixTime && TotalWeight > 0;
-        if (current != publishedBonus || ready != publishedReady) Publish();
+        if (ActiveSlotsAt(now) != publishedActiveSlots || CanRollAt(now) != publishedReady) Publish(now);
     }
 
-    private void OnEnable() { if (initialized) Publish(); }
-    private void OnDisable() => StateChanged?.Invoke();
+    private void OnEnable() { if (initialized) Publish(Now); }
+    private void OnDisable() { CancelAd(); StateChanged?.Invoke(); }
+
+    // Time spent outside the game must never count as watching the simulation.
+    private void OnApplicationPause(bool paused) { if (paused) CancelAd(); }
+    private void OnApplicationFocus(bool focused) { if (!focused) CancelAd(); }
 
     public float Probability(Bonus bonus)
     {
@@ -74,49 +98,83 @@ public sealed class ProductionRoulette : MonoBehaviour
         return Math.Max(0, weight) / (float)total;
     }
 
-    public bool TrySpin(out Bonus result)
+    private int SpinsRemainingAt(long now)
     {
-        result = Bonus.None;
-        if (!CanSpin) return false;
-        return TrySpinAt(Now, UnityEngine.Random.Range(0, TotalWeight), out result);
+        if (nextSpinUnixTime > 0) return now < nextSpinUnixTime ? 0 : SpinsPerCycle;
+        return SpinsPerCycle - spinsUsedInCycle;
     }
 
-    internal bool TrySpinAt(long now, int roll, out Bonus result)
+    private bool CanRollAt(long now) => initialized && isActiveAndEnabled && !claiming &&
+        TotalWeight > 0 && SpinsRemainingAt(now) > 0;
+
+    public bool TryStartAd()
+    {
+        if (!CanStartAd) return false;
+        adEndsAt = Time.unscaledTimeAsDouble + AdDurationSeconds;
+        return true;
+    }
+
+    public void CancelAd() => adEndsAt = -1d;
+
+    public bool TryCompleteAd(out Bonus result)
     {
         result = Bonus.None;
-        if (!initialized || !isActiveAndEnabled || claiming || now < nextSpinUnixTime) return false;
+        if (!IsWatchingAd || Time.unscaledTimeAsDouble < adEndsAt) return false;
+        CancelAd();
+        long now = Now;
+        if (!CanRollAt(now)) return false;
+        return TrySpinAt(now, UnityEngine.Random.Range(0, TotalWeight), out result);
+    }
+
+    private bool TrySpinAt(long now, int roll, out Bonus result)
+    {
+        result = Bonus.None;
+        if (!CanRollAt(now)) return false;
         Bonus selected = SelectResult(roll, waterWeight, grassWeight, fireWeight, allWeight);
         if (selected == Bonus.None) return false;
         claiming = true;
         try
         {
-            rolledBonus = selected;
-            bonusStartUnixTime = Math.Max(0L, now);
-            bonusEndUnixTime = AddClamped(bonusStartUnixTime, BonusDurationMinutes * 60L);
-            nextSpinUnixTime = AddClamped(bonusStartUnixTime, CooldownHours * 3600L);
-            saveSystem.SaveGame(); // The outcome and cooldown are committed before the visual spin.
+            previousBonus = latestBonus;
+            latestBonus = new TimedBonus((int)selected, now, AddClamped(now, BonusDurationMinutes * 60L));
+            spinsUsedInCycle = SpinsPerCycle - SpinsRemainingAt(now) + 1;
+            nextSpinUnixTime = spinsUsedInCycle == SpinsPerCycle
+                ? AddClamped(now, CooldownHours * 3600L) : 0L;
+            saveSystem.SaveGame(); // Persist the use and result before the visual spin.
         }
         finally { claiming = false; }
         result = selected;
-        Publish();
+        Publish(now);
         return true;
     }
 
-    internal void LoadState(long nextSpin, int bonus, long start, long end)
+    internal void LoadState(GameSaveData data)
     {
-        nextSpinUnixTime = Math.Max(0L, nextSpin);
-        rolledBonus = bonus >= (int)Bonus.Water && bonus <= (int)Bonus.All ? (Bonus)bonus : Bonus.None;
-        bonusStartUnixTime = Math.Max(0L, start);
-        bonusEndUnixTime = Math.Max(0L, end);
-        if (rolledBonus == Bonus.None || bonusStartUnixTime == 0 || bonusEndUnixTime <= bonusStartUnixTime)
-        { rolledBonus = Bonus.None; bonusStartUnixTime = bonusEndUnixTime = 0; }
-        Publish();
+        nextSpinUnixTime = Math.Max(0L, data.rouletteNextSpinUnixTime);
+        // Old saves omit usedSpins; an existing cooldown still takes precedence.
+        spinsUsedInCycle = nextSpinUnixTime > 0 ? SpinsPerCycle : Math.Min(SpinsPerCycle - 1, Math.Max(0, data.rouletteSpinsUsedInCycle));
+        latestBonus = new TimedBonus(data.rouletteBonusType, data.rouletteBonusStartUnixTime, data.rouletteBonusEndUnixTime);
+        previousBonus = new TimedBonus(data.roulettePreviousBonusType, data.roulettePreviousBonusStartUnixTime, data.roulettePreviousBonusEndUnixTime);
+        Publish(Now);
     }
 
-    private Bonus ActiveAt(long now) => isActiveAndEnabled && now >= bonusStartUnixTime &&
-        now < bonusEndUnixTime ? rolledBonus : Bonus.None;
+    internal (long Latest, long Previous) ActiveBonusSeconds()
+    {
+        long now = Now;
+        return isActiveAndEnabled ? (latestBonus.RemainingAt(now), previousBonus.RemainingAt(now)) : (0L, 0L);
+    }
 
-    public int MultiplierFor(SlimeManaProducer producer) => Affects(ActiveBonus, producer) ? 2 : 1;
+    private int ActiveSlotsAt(long now) => !isActiveAndEnabled ? 0 :
+        (latestBonus.RemainingAt(now) > 0L ? 1 : 0) | (previousBonus.RemainingAt(now) > 0L ? 2 : 0);
+
+    public int MultiplierFor(SlimeManaProducer producer) => MultiplierAt(producer, Now);
+
+    internal int MultiplierAt(SlimeManaProducer producer, long now)
+    {
+        int active = ActiveSlotsAt(now);
+        return ((active & 1) != 0 && Affects(latestBonus.Kind, producer) ? 2 : 1) *
+            ((active & 2) != 0 && Affects(previousBonus.Kind, producer) ? 2 : 1);
+    }
 
     private bool Affects(Bonus bonus, SlimeManaProducer producer)
     {
@@ -128,13 +186,25 @@ public sealed class ProductionRoulette : MonoBehaviour
 
     public long OfflineBonusMana(long fromUnixTime, long toUnixTime)
     {
-        // Keep the last bonus record even after expiry, so offline overlap is not lost.
-        long seconds = OverlapSeconds(fromUnixTime, toUnixTime, bonusStartUnixTime, bonusEndUnixTime);
-        if (seconds == 0) return 0;
-        long rate = (Affects(rolledBonus, waterProducer) ? waterProducer.BaseManaPerSecond : 0) +
-            (Affects(rolledBonus, grassProducer) ? grassProducer.BaseManaPerSecond : 0) +
-            (Affects(rolledBonus, fireProducer) ? fireProducer.BaseManaPerSecond : 0);
-        return seconds * rate;
+        // Expired bonuses are retained: part of the offline interval may still overlap them.
+        long latestSeconds = OverlapSeconds(fromUnixTime, toUnixTime, latestBonus.Start, latestBonus.End);
+        long previousSeconds = OverlapSeconds(fromUnixTime, toUnixTime, previousBonus.Start, previousBonus.End);
+        if (latestSeconds == 0L && previousSeconds == 0L) return 0L;
+        long sharedSeconds = OverlapSeconds(fromUnixTime, toUnixTime,
+            Math.Max(latestBonus.Start, previousBonus.Start), Math.Min(latestBonus.End, previousBonus.End));
+        return ExtraManaFor(waterProducer, latestSeconds, previousSeconds, sharedSeconds) +
+            ExtraManaFor(grassProducer, latestSeconds, previousSeconds, sharedSeconds) +
+            ExtraManaFor(fireProducer, latestSeconds, previousSeconds, sharedSeconds);
+    }
+
+    private long ExtraManaFor(SlimeManaProducer producer, long latestSeconds, long previousSeconds, long sharedSeconds)
+    {
+        bool latestApplies = Affects(latestBonus.Kind, producer);
+        bool previousApplies = Affects(previousBonus.Kind, producer);
+        // Base mana is already counted by SaveSystem. Overlap adds one more copy to make x4, not x3.
+        long extraSeconds = (latestApplies ? latestSeconds : 0L) + (previousApplies ? previousSeconds : 0L) +
+            (latestApplies && previousApplies ? sharedSeconds : 0L);
+        return extraSeconds > 0L ? extraSeconds * producer.BaseManaPerSecond : 0L;
     }
 
     internal static long OverlapSeconds(long from, long to, long start, long end) =>
@@ -158,10 +228,10 @@ public sealed class ProductionRoulette : MonoBehaviour
     }
 
     private static long AddClamped(long time, long duration) => time > long.MaxValue - duration ? long.MaxValue : time + duration;
-    private void Publish()
+    private void Publish(long now)
     {
-        publishedBonus = ActiveBonus;
-        publishedReady = initialized && isActiveAndEnabled && Now >= nextSpinUnixTime && TotalWeight > 0;
+        publishedActiveSlots = ActiveSlotsAt(now);
+        publishedReady = CanRollAt(now);
         StateChanged?.Invoke();
     }
 
@@ -170,7 +240,7 @@ public sealed class ProductionRoulette : MonoBehaviour
         cooldownHours = Math.Max(1, cooldownHours); bonusDurationMinutes = Math.Max(1, bonusDurationMinutes);
         waterWeight = Math.Max(0, waterWeight); grassWeight = Math.Max(0, grassWeight);
         fireWeight = Math.Max(0, fireWeight); allWeight = Math.Max(0, allWeight);
-        if (Application.isPlaying && initialized) Publish();
+        if (Application.isPlaying && initialized) Publish(Now);
     }
 
     [ContextMenu("Roleta/Liberar giro para teste")]
@@ -178,7 +248,8 @@ public sealed class ProductionRoulette : MonoBehaviour
     {
         if (!Application.isPlaying || !initialized) { Debug.LogWarning("Entre no Play Mode para testar a roleta.", this); return; }
         nextSpinUnixTime = 0;
+        spinsUsedInCycle = 0;
         saveSystem.SaveGame();
-        Publish();
+        Publish(Now);
     }
 }

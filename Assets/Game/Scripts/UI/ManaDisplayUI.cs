@@ -12,8 +12,15 @@ public sealed class ManaDisplayUI : MonoBehaviour, IPointerClickHandler
     [SerializeField] private CanvasGroup productionDisplayGroup;
     [SerializeField, Min(0.1f)] private float productionDisplayDuration = 3f;
 
-    private bool productionVisible;
-    private float hideProductionAt;
+    [Header("Animação de entrada")]
+    [SerializeField, Min(0f)] private float productionEntranceDuration = 0.22f;
+    [SerializeField, Min(0f)] private float productionEntranceOffset = 14f;
+
+    private bool productionVisible, productionEntering;
+    private double hideProductionAt, productionEntranceStartedAt;
+    private float entranceDuration;
+    private RectTransform productionRect;
+    private Vector2 productionRestPosition;
 
     private void OnEnable()
     {
@@ -42,25 +49,57 @@ public sealed class ManaDisplayUI : MonoBehaviour, IPointerClickHandler
         if (!isActiveAndEnabled || productionDisplayGroup == null ||
             eventData.button != PointerEventData.InputButton.Left) return;
 
-        productionVisible = true;
-        productionDisplayGroup.alpha = 1f;
-        // This indicator is visual only and must never block taps on the scene.
-        productionDisplayGroup.interactable = false;
-        productionDisplayGroup.blocksRaycasts = false;
-        hideProductionAt = Time.unscaledTime + Mathf.Max(0.1f, productionDisplayDuration);
+        double now = Time.unscaledTimeAsDouble;
+        float visibleFor = Mathf.Max(0.1f, productionDisplayDuration);
+        if (productionVisible && now >= hideProductionAt) HideProduction();
+
+        // Repeated taps extend the deadline without resetting opacity or position.
+        if (!productionVisible)
+        {
+            productionVisible = true;
+            productionRect = productionDisplayGroup.transform as RectTransform;
+            if (productionRect != null) productionRestPosition = productionRect.anchoredPosition;
+            entranceDuration = Mathf.Clamp(productionEntranceDuration, 0f, visibleFor * 0.5f);
+            productionEntranceStartedAt = now;
+            productionEntering = entranceDuration > 0f;
+            ApplyProductionEntrance(productionEntering ? 0f : 1f);
+        }
+        hideProductionAt = now + visibleFor;
     }
 
     private void Update()
     {
-        if (productionVisible && Time.unscaledTime >= hideProductionAt) HideProduction();
+        if (!productionVisible) return;
+        double now = Time.unscaledTimeAsDouble;
+        if (now >= hideProductionAt || productionDisplayGroup == null)
+        {
+            HideProduction();
+            return;
+        }
+        if (!productionEntering) return;
+
+        float progress = Mathf.Clamp01((float)((now - productionEntranceStartedAt) / entranceDuration));
+        ApplyProductionEntrance(progress);
+        if (progress >= 1f) productionEntering = false;
+    }
+
+    private void ApplyProductionEntrance(float progress)
+    {
+        float eased = Mathf.SmoothStep(0f, 1f, progress);
+        productionDisplayGroup.alpha = eased;
+        if (productionRect != null)
+            productionRect.anchoredPosition = productionRestPosition + Vector2.right *
+                (Mathf.Max(0f, productionEntranceOffset) * (1f - eased));
     }
 
     private void HideProduction()
     {
         productionVisible = false;
-        hideProductionAt = 0f;
+        if (productionEntering && productionRect != null) productionRect.anchoredPosition = productionRestPosition;
+        productionEntering = false;
+        productionRect = null;
         if (productionDisplayGroup == null) return;
-        // Keep the object enabled so its existing production text stays up to date while hidden.
+        // Keep the text updating while hidden, without intercepting taps.
         productionDisplayGroup.alpha = 0f;
         productionDisplayGroup.interactable = false;
         productionDisplayGroup.blocksRaycasts = false;

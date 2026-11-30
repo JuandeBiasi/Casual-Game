@@ -20,7 +20,11 @@ public sealed class GameSaveData
     public long lastSaveUnixTime;
 
     public long rouletteNextSpinUnixTime;
+    public int rouletteSpinsUsedInCycle;
     public int rouletteBonusType;
     public long rouletteBonusStartUnixTime;
     public long rouletteBonusEndUnixTime;
+    public int roulettePreviousBonusType;
+    public long roulettePreviousBonusStartUnixTime;
+    public long roulettePreviousBonusEndUnixTime;
 }

@@ -17,9 +17,15 @@ public sealed class ProductionRouletteUI : MonoBehaviour
     [SerializeField] private TMP_Text[] sectorLabels;
     [SerializeField, Min(0.5f)] private float spinDuration = 3f;
 
+    [Header("Anúncio simulado em tela cheia")]
+    [SerializeField] private GameObject adOverlay;
+    [SerializeField] private TMP_Text adCountdownText;
+    [SerializeField] private Button cancelAdButton;
+
     private RectTransform windowParent;
     private bool initialized, subscribed, spinning;
     private float nextTextRefresh, elapsed, startAngle, finishAngle;
+    private int displayedAdSeconds;
     public bool IsOpen => initialized && panelRoot != null && panelRoot.activeInHierarchy;
     private Camera UiCamera => targetCanvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : targetCanvas.worldCamera;
 
@@ -27,14 +33,17 @@ public sealed class ProductionRouletteUI : MonoBehaviour
     {
         if (roulette == null || targetCanvas == null || panelRoot == null || window == null || openButton == null ||
             closeButton == null || spinButton == null || badgeText == null || timerText == null || resultText == null ||
-            rulesText == null || spinText == null || wheel == null || icon == null || sectorLabels == null || sectorLabels.Length != 4)
+            rulesText == null || spinText == null || wheel == null || icon == null || sectorLabels == null || sectorLabels.Length != 4 ||
+            adOverlay == null || adCountdownText == null || cancelAdButton == null)
         { Fail(); return; }
         foreach (TMP_Text label in sectorLabels) if (label == null) { Fail(); return; }
         windowParent = window.parent as RectTransform;
         if (windowParent == null) { Fail(); return; }
-        openButton.onClick.AddListener(Open); closeButton.onClick.AddListener(Close); spinButton.onClick.AddListener(Spin);
+        openButton.onClick.AddListener(Open); closeButton.onClick.AddListener(Close); spinButton.onClick.AddListener(StartAd);
+        cancelAdButton.onClick.AddListener(CancelAd);
         initialized = true;
         panelRoot.SetActive(false);
+        SetAdScreen(false);
         Subscribe(); Refresh();
     }
 
@@ -51,7 +60,7 @@ public sealed class ProductionRouletteUI : MonoBehaviour
 
     public void Open()
     {
-        if (!initialized || !isActiveAndEnabled || !roulette.isActiveAndEnabled) return;
+        if (!initialized || !isActiveAndEnabled || !roulette.isActiveAndEnabled || roulette.IsWatchingAd) return;
         if (habitatPopup != null) habitatPopup.Close();
         if (optionsPanelRoot != null) optionsPanelRoot.SetActive(false);
         panelRoot.SetActive(true);
@@ -63,15 +72,44 @@ public sealed class ProductionRouletteUI : MonoBehaviour
 
     public void Close()
     {
-        if (spinning) FinishAnimation();
+        if (roulette != null) roulette.CancelAd();
         if (panelRoot != null) panelRoot.SetActive(false);
+        if (initialized) SetAdScreen(false);
+        if (spinning) FinishAnimation();
     }
 
-    private void Spin()
+    private void StartAd()
     {
-        if (!IsOpen || spinning) return;
+        if (!IsOpen || spinning || !roulette.TryStartAd()) return;
+        displayedAdSeconds = -1;
+        UpdateAdCountdown();
+        SetAdScreen(true);
+    }
+
+    private void SetAdScreen(bool visible)
+    {
+        window.gameObject.SetActive(!visible);
+        adOverlay.SetActive(visible);
+    }
+
+    private void CancelAd()
+    {
+        roulette.CancelAd();
+        SetAdScreen(false);
+        Refresh();
+    }
+
+    private void UpdateAdCountdown()
+    {
+        int seconds = roulette.AdSecondsRemaining;
+        if (seconds == displayedAdSeconds) return;
+        displayedAdSeconds = seconds;
+        adCountdownText.text = $"00:{seconds:00}";
+    }
+
+    private void AnimateSpin(ProductionRoulette.Bonus result)
+    {
         float from = wheel.rectTransform.localEulerAngles.z;
-        if (!roulette.TrySpin(out ProductionRoulette.Bonus result)) { Refresh(); return; }
         startAngle = from;
         finishAngle = from + 5f * 360f + Mathf.Repeat(wheel.TargetAngle((int)result - 1) - from, 360f);
         elapsed = 0f; spinning = true;
@@ -81,6 +119,22 @@ public sealed class ProductionRouletteUI : MonoBehaviour
     private void Update()
     {
         if (!initialized) return;
+        bool escape = Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
+        if (IsOpen && ((optionsPanelRoot != null && optionsPanelRoot.activeInHierarchy) ||
+            (habitatPopup != null && habitatPopup.IsOpen))) { Close(); return; }
+        if (adOverlay.activeSelf)
+        {
+            if (!IsOpen) { Close(); return; }
+            if (escape || !roulette.IsWatchingAd) { CancelAd(); return; }
+            if (roulette.TryCompleteAd(out ProductionRoulette.Bonus result))
+            {
+                SetAdScreen(false);
+                AnimateSpin(result);
+            }
+            else UpdateAdCountdown();
+            return;
+        }
+        if (IsOpen && escape) { Close(); return; }
         if (spinning)
         {
             elapsed += Time.unscaledDeltaTime;
@@ -89,11 +143,9 @@ public sealed class ProductionRouletteUI : MonoBehaviour
             if (t >= 1f) FinishAnimation();
         }
         if (Time.unscaledTime >= nextTextRefresh) { nextTextRefresh = Time.unscaledTime + 1f; Refresh(); }
-        if (IsOpen && ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ||
-            (optionsPanelRoot != null && optionsPanelRoot.activeInHierarchy) || (habitatPopup != null && habitatPopup.IsOpen))) Close();
     }
 
-    private void LateUpdate() { if (IsOpen) { PositionWindow(); KeepLabelsUpright(); } }
+    private void LateUpdate() { if (IsOpen && !adOverlay.activeSelf) { PositionWindow(); KeepLabelsUpright(); } }
 
     private void FinishAnimation()
     {
@@ -105,19 +157,29 @@ public sealed class ProductionRouletteUI : MonoBehaviour
     private void Refresh()
     {
         if (!initialized) return;
-        bool ready = roulette.CanSpin;
-        badgeText.text = ready ? "GRÁTIS!" : Countdown(roulette.SpinRemainingSeconds);
-        if (!IsOpen) return;
+        int remaining = roulette.SpinsRemaining;
+        string available = remaining == 1 ? "1 GIRO" : $"{remaining} GIROS";
+        bool ready = roulette.CanStartAd;
+        badgeText.text = remaining > 0 ? available : Countdown(roulette.SpinRemainingSeconds);
+        if (!IsOpen || adOverlay.activeSelf) return;
         ConfigureWheel();
-        timerText.text = ready ? "Seu giro está disponível!" : "NOVO GIRO EM " + Countdown(roulette.SpinRemainingSeconds);
+        timerText.text = remaining > 0 ? $"GIROS DISPONÍVEIS: {remaining}/{ProductionRoulette.SpinsPerCycle}"
+            : "NOVOS GIROS EM " + Countdown(roulette.SpinRemainingSeconds);
         spinButton.interactable = ready && !spinning;
-        spinText.text = spinning ? "GIRANDO..." : ready ? "GIRAR GRÁTIS" : "AGUARDE O PRÓXIMO GIRO";
-        resultText.text = spinning ? "Girando a roleta..."
-            : roulette.ActiveBonus != ProductionRoulette.Bonus.None
-                ? BonusLabel(roulette.ActiveBonus) + "\nATIVO POR " + Countdown(roulette.BonusRemainingSeconds)
-                : ready ? "Gire para ganhar um bônus de produção!" : "Seu bônus terminou. Volte para o próximo giro!";
-        rulesText.text = $"Um giro a cada {roulette.CooldownHours}h • Bônus por {roulette.BonusDurationMinutes} min.\n" +
-            "O bônus começa ao girar e continua offline até expirar.";
+        spinText.text = spinning ? "GIRANDO..." : ready ? "ASSISTIR ANÚNCIO E GIRAR" : "AGUARDE OS PRÓXIMOS GIROS";
+        resultText.text = spinning ? "Girando a roleta..." : BonusStatus(ready);
+        rulesText.text = $"{ProductionRoulette.AdDurationSeconds}s por anúncio • {ProductionRoulette.SpinsPerCycle} giros antes da pausa de {roulette.CooldownHours}h.\n" +
+            $"Bônus de {roulette.BonusDurationMinutes} min se acumulam. Mesmo habitat: x4.";
+    }
+
+    private string BonusStatus(bool ready)
+    {
+        var (latest, previous) = roulette.ActiveBonusSeconds();
+        if (latest > 0L && previous > 0L)
+            return BonusLine(roulette.PreviousBonus.Kind, previous) + "\n" + BonusLine(roulette.LatestBonus.Kind, latest);
+        if (latest > 0L) return BonusLine(roulette.LatestBonus.Kind, latest);
+        if (previous > 0L) return BonusLine(roulette.PreviousBonus.Kind, previous);
+        return ready ? "Gire para ganhar um bônus de produção!" : "Sem bônus ativos. Volte para o próximo giro!";
     }
 
     private void ConfigureWheel()
@@ -155,8 +217,8 @@ public sealed class ProductionRouletteUI : MonoBehaviour
 
     private static string ShortLabel(ProductionRoulette.Bonus bonus) => bonus == ProductionRoulette.Bonus.Water ? "ÁGUA"
         : bonus == ProductionRoulette.Bonus.Plant ? "PLANTA" : bonus == ProductionRoulette.Bonus.Fire ? "FOGO" : "TODOS";
-    private static string BonusLabel(ProductionRoulette.Bonus bonus) => bonus == ProductionRoulette.Bonus.All
-        ? "TODAS AS PRODUÇÕES x2!" : "PRODUÇÃO DE " + ShortLabel(bonus) + " x2!";
+    private static string BonusLine(ProductionRoulette.Bonus bonus, long seconds) =>
+        $"{ShortLabel(bonus)} x2 • {Countdown(seconds)}";
     private static string Countdown(long seconds)
     {
         seconds = System.Math.Max(0L, seconds);
@@ -169,6 +231,7 @@ public sealed class ProductionRouletteUI : MonoBehaviour
         Unsubscribe();
         if (openButton != null) openButton.onClick.RemoveListener(Open);
         if (closeButton != null) closeButton.onClick.RemoveListener(Close);
-        if (spinButton != null) spinButton.onClick.RemoveListener(Spin);
+        if (spinButton != null) spinButton.onClick.RemoveListener(StartAd);
+        if (cancelAdButton != null) cancelAdButton.onClick.RemoveListener(CancelAd);
     }
 }

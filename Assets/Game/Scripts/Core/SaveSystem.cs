@@ -85,9 +85,13 @@ public sealed class SaveSystem : MonoBehaviour
 
             lastSaveUnixTime = GetCurrentUnixTime(),
             rouletteNextSpinUnixTime = productionRoulette.NextSpinUnixTime,
+            rouletteSpinsUsedInCycle = productionRoulette.SpinsUsedInCycle,
             rouletteBonusType = (int)productionRoulette.RolledBonus,
-            rouletteBonusStartUnixTime = productionRoulette.BonusStartUnixTime,
-            rouletteBonusEndUnixTime = productionRoulette.BonusEndUnixTime
+            rouletteBonusStartUnixTime = productionRoulette.LatestBonus.Start,
+            rouletteBonusEndUnixTime = productionRoulette.LatestBonus.End,
+            roulettePreviousBonusType = (int)productionRoulette.PreviousBonus.Kind,
+            roulettePreviousBonusStartUnixTime = productionRoulette.PreviousBonus.Start,
+            roulettePreviousBonusEndUnixTime = productionRoulette.PreviousBonus.End
         };
 
         try
@@ -127,8 +131,7 @@ public sealed class SaveSystem : MonoBehaviour
 
             // Primeiro restaura a mana salva.
             manaSystem.SetMana(saveData.mana);
-            productionRoulette.LoadState(saveData.rouletteNextSpinUnixTime, saveData.rouletteBonusType,
-                saveData.rouletteBonusStartUnixTime, saveData.rouletteBonusEndUnixTime);
+            productionRoulette.LoadState(saveData);
 
             // Depois restaura slimes, nível e multiplicador de cada habitat.
             grassHabitat.LoadProgress(
