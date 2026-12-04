@@ -11736,7 +11736,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PrimordialTree
   manaSystem: {fileID: 15434680}
-  manaPerTap: 3
+  manaPerTap: 1
 --- !u!65 &1330678318
 BoxCollider:
   m_ObjectHideFlags: 0
